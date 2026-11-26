@@ -1,0 +1,105 @@
+@import "tailwindcss";
+
+:root {
+  --cr-obsidian: #070709;
+  --cr-surface: #0d0d12;
+  --cr-orange: #f97316;
+  --cr-amber: #fb923c;
+}
+
+html,
+body {
+  background: transparent !important;
+  margin: 0;
+  padding: 0;
+  overflow-x: hidden;
+  font-family: var(--font-geist-sans), ui-sans-serif, system-ui, -apple-system,
+    BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  color-scheme: dark;
+}
+
+code,
+pre,
+.font-mono {
+  font-family: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo,
+    Monaco, Consolas, monospace;
+}
+
+/* Tauri v2 drag region protections: keep interactive controls clickable */
+[data-tauri-drag-region] {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+[data-tauri-drag-region] button,
+[data-tauri-drag-region] a,
+[data-tauri-drag-region] input,
+[data-tauri-drag-region] select,
+[data-tauri-drag-region] textarea,
+[data-tauri-drag-region] [data-no-drag="true"] {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+/* Custom slim orange-tinted scrollbar for dashboard & desktop widgets */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(249, 115, 22, 0.28);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(249, 115, 22, 0.55);
+}
+
+/* Subtle tactical HUD grid backdrop for the Control Plane */
+.cr-grid-bg {
+  background-image:
+    radial-gradient(circle at 12% 0%, rgba(249, 115, 22, 0.14), transparent 42%),
+    radial-gradient(circle at 88% 12%, rgba(245, 158, 11, 0.08), transparent 38%),
+    linear-gradient(to right, rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 36px 36px, 36px 36px;
+}
+
+/* Custom range slider for orange & black HUD */
+input[type="range"].cr-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.09);
+  outline: none;
+}
+
+input[type="range"].cr-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: linear-gradient(135deg, #fb923c, #ea580c);
+  border: 2px solid #070709;
+  box-shadow: 0 0 12px rgba(249, 115, 22, 0.7);
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+
+input[type="range"].cr-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+
+input[type="range"].cr-slider::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: linear-gradient(135deg, #fb923c, #ea580c);
+  border: 2px solid #070709;
+  box-shadow: 0 0 12px rgba(249, 115, 22, 0.7);
+  cursor: pointer;
+}

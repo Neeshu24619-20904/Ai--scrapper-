@@ -1,0 +1,28 @@
+# Python / Backend
+backend/.venv/
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Node / Next.js
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+npm-debug.log*
+
+# Tauri / Rust (prevents >100MB binary rejections on GitHub)
+frontend/src-tauri/target/
+frontend/src-tauri/gen/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# OS & Editor Artifacts
+.DS_Store
+Thumbs.db
+*.swp
+.vscode/
+.idea/

@@ -1,0 +1,16 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: career-radar-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: radar
+      POSTGRES_PASSWORD: radar
+      POSTGRES_DB: career_radar
+    ports:
+      - "5433:5432"
+    volumes:
+      - career_radar_pgdata:/var/lib/postgresql/data
+
+volumes:
+  career_radar_pgdata:

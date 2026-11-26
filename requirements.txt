@@ -1,0 +1,5 @@
+httpx
+pydantic 
+beautifulsoup4 
+playwright 
+

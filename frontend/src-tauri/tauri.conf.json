@@ -1,0 +1,68 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "ai-scrapper",
+  "version": "0.1.0",
+  "identifier": "com.careerradar.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:3000",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../out"
+  },
+  "app": {
+    "macOSPrivateApi": true,
+    "windows": [
+      {
+        "label": "dashboard",
+        "title": "ai-scrapper \u2014 Control Plane",
+        "url": "/",
+        "width": 1120,
+        "height": 760,
+        "visible": true,
+        "resizable": true
+      },
+      {
+        "label": "widget-feed",
+        "title": "ai-scrapper Feed",
+        "url": "/widgets/feed",
+        "width": 400,
+        "height": 620,
+        "x": 40,
+        "y": 40,
+        "decorations": false,
+        "transparent": true,
+        "resizable": false,
+        "skipTaskbar": true,
+        "alwaysOnBottom": true
+      },
+      {
+        "label": "widget-countdown",
+        "title": "ai-scrapper Countdown",
+        "url": "/widgets/countdown",
+        "width": 380,
+        "height": 76,
+        "x": 460,
+        "y": 40,
+        "decorations": false,
+        "transparent": true,
+        "resizable": false,
+        "skipTaskbar": true,
+        "alwaysOnBottom": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  }
+}
