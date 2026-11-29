@@ -84,11 +84,10 @@ export default function FeedWidgetPage() {
         >
           <div className="flex items-center gap-2 pointer-events-none">
             <span
-              className={`h-2 w-2 rounded-full ${
-                connected
-                  ? "bg-orange-400 shadow-[0_0_8px_#fb923c]"
-                  : "bg-zinc-500"
-              }`}
+              className={`h-2 w-2 rounded-full ${connected
+                ? "bg-orange-400 shadow-[0_0_8px_#fb923c]"
+                : "bg-zinc-500"
+                }`}
             />
             <span className="text-xs font-semibold tracking-wider text-zinc-100">
               ai-scrapper
@@ -153,11 +152,10 @@ export default function FeedWidgetPage() {
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id)}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition cursor-pointer ${
-                  activeTab === tab.id
-                    ? "bg-orange-500 text-black font-semibold"
-                    : "bg-white/[0.04] text-zinc-400 hover:bg-white/10 hover:text-zinc-200"
-                }`}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition cursor-pointer ${activeTab === tab.id
+                  ? "bg-orange-500 text-black font-semibold"
+                  : "bg-white/[0.04] text-zinc-400 hover:bg-white/10 hover:text-zinc-200"
+                  }`}
               >
                 {tab.label}
               </button>
@@ -191,9 +189,8 @@ export default function FeedWidgetPage() {
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, height: 0 }}
                     transition={{ duration: 0.16 }}
-                    className={`p-3.5 rounded-xl bg-white/[0.03] border border-white/10 space-y-2.5 transition hover:border-orange-500/30 ${
-                      item.status === "completed" ? "opacity-55" : ""
-                    }`}
+                    className={`p-3.5 rounded-xl bg-white/[0.03] border border-white/10 space-y-2.5 transition hover:border-orange-500/30 ${item.status === "completed" ? "opacity-55" : ""
+                      }`}
                   >
                     {/* 1. Top Meta Row */}
                     <div className="flex items-center justify-between gap-2">
@@ -258,11 +255,10 @@ export default function FeedWidgetPage() {
                       <div className="flex items-center gap-1.5">
                         <button
                           onClick={() => togglePinMatch(item.match_id)}
-                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border transition cursor-pointer ${
-                            isPinned
-                              ? "bg-amber-500/20 text-amber-300 border-amber-400/35"
-                              : "bg-white/[0.04] text-zinc-300 border-white/10 hover:bg-white/10"
-                          }`}
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border transition cursor-pointer ${isPinned
+                            ? "bg-amber-500/20 text-amber-300 border-amber-400/35"
+                            : "bg-white/[0.04] text-zinc-300 border-white/10 hover:bg-white/10"
+                            }`}
                         >
                           <Pin className="h-3 w-3" />
                           Pin
@@ -275,11 +271,10 @@ export default function FeedWidgetPage() {
                               item.status === "saved" ? "unread" : "saved"
                             )
                           }
-                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border transition cursor-pointer ${
-                            item.status === "saved"
-                              ? "bg-orange-500/20 text-orange-300 border-orange-400/35"
-                              : "bg-white/[0.04] text-zinc-300 border-white/10 hover:bg-white/10"
-                          }`}
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border transition cursor-pointer ${item.status === "saved"
+                            ? "bg-orange-500/20 text-orange-300 border-orange-400/35"
+                            : "bg-white/[0.04] text-zinc-300 border-white/10 hover:bg-white/10"
+                            }`}
                         >
                           <Bookmark className="h-3 w-3" />
                           Save
@@ -294,11 +289,10 @@ export default function FeedWidgetPage() {
                                 : "completed"
                             )
                           }
-                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border transition cursor-pointer ${
-                            item.status === "completed"
-                              ? "bg-emerald-500/20 text-emerald-300 border-emerald-400/35"
-                              : "bg-white/[0.04] text-zinc-300 border-white/10 hover:bg-white/10"
-                          }`}
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border transition cursor-pointer ${item.status === "completed"
+                            ? "bg-emerald-500/20 text-emerald-300 border-emerald-400/35"
+                            : "bg-white/[0.04] text-zinc-300 border-white/10 hover:bg-white/10"
+                            }`}
                         >
                           <Check className="h-3 w-3" />
                           Done

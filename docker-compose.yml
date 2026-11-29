@@ -5,7 +5,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: radar
-      POSTGRES_PASSWORD: radar
+      POSTGRES_PASSWORD: radarpass
       POSTGRES_DB: career_radar
     ports:
       - "5433:5432"
