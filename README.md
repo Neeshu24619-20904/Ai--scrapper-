@@ -73,17 +73,24 @@ career-radar/
             └── lib.rs              # System tray, FastAPI sidecar spawner & browser command
 
 
-Quickstart
-Prerequisites
-Docker (for PostgreSQL + pgvector)
+## Quickstart
 
-Python 3.12+
+### Prerequisites (Ubuntu / WSL 2)
 
-Node.js 20+ & npm
-
-Rust & Cargo (rustup) + Tauri v2 system dependencies (libwebkit2gtk-4.1-dev, libayatana-appindicator3-dev on Ubuntu/WSL 2)
-
-(Optional) Ollama running locally on port 11434 for AI-generated Career ROI advisories
+1. **Docker** (for PostgreSQL + `pgvector`)
+2. **Python 3.12+**
+3. **Node.js 20+ & npm**
+4. **Rust & Cargo (`rustup`):**
+   ```bash
+   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+   source "$HOME/.cargo/env"
+   ```
+5. **Tauri v2 System Dependencies (Ubuntu / Debian):**
+   ```bash
+   sudo apt update
+   sudo apt install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+   ```
+6. *(Optional)* **Ollama** running locally on port `11434` for AI-generated Career ROI advisories
 
 1. Clone the Repository & Start PostgreSQL
 
@@ -107,7 +114,7 @@ In a new terminal:
 
 cd frontend
 npm install
-NO_PROXY="127.0.0.1,localhost" no_proxy="127.0.0.1,localhost" npx tauri dev
+npx tauri dev
 
 
 Note: If you only want to preview the UI in a standard web browser without Tauri windows, run npm run dev inside frontend/ and visit http://localhost:3000, http://localhost:3000/widgets/feed, and http://localhost:3000/widgets/countdown.
