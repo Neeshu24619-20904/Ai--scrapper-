@@ -81,8 +81,10 @@ fn spawn_backend_if_needed() -> Option<Child> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
-    std::env::set_var("no_proxy", "127.0.0.1,localhost");
+    unsafe{
+            std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+            std::env::set_var("no_proxy", "127.0.0.1,localhost");
+    }
 
     let app = tauri::Builder::default()
         .manage(BackendProcess(Mutex::new(None)))
