@@ -1,0 +1,10 @@
+{
+  "name": "career-radar",
+  "private": true,
+  "scripts": {
+    "start": "./start.sh",
+    "start:web": "./start.sh --web",
+    "db:up": "docker compose up -d",
+    "db:down": "docker compose down"
+  }
+}

@@ -19,7 +19,8 @@
         "width": 1120,
         "height": 760,
         "visible": true,
-        "resizable": true
+        "resizable": true,
+        "shadow": false
       },
       {
         "label": "widget-feed",
@@ -33,7 +34,8 @@
         "transparent": true,
         "resizable": false,
         "skipTaskbar": true,
-        "alwaysOnBottom": true
+        "alwaysOnBottom": true,
+        "shadow": false
       },
       {
         "label": "widget-countdown",
@@ -47,7 +49,8 @@
         "transparent": true,
         "resizable": false,
         "skipTaskbar": true,
-        "alwaysOnBottom": true
+        "alwaysOnBottom": true,
+        "shadow": false
       }
     ],
     "security": {

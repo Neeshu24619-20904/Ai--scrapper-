@@ -49,10 +49,15 @@ fn open_external_url(url: String) -> Result<(), String> {
 }
 
 fn resolve_backend_dir() -> Option<PathBuf> {
-    for candidate in ["../../backend", "../backend", "backend"] {
-        let path = PathBuf::from(candidate);
-        if path.join("app/main.py").exists() {
-            return Some(path);
+    let manifest_backend = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../backend");
+    for candidate in [
+        manifest_backend,
+        PathBuf::from("../../backend"),
+        PathBuf::from("../backend"),
+        PathBuf::from("backend"),
+    ] {
+        if candidate.join("app/main.py").exists() {
+            return Some(candidate);
         }
     }
     None
@@ -81,9 +86,30 @@ fn spawn_backend_if_needed() -> Option<Child> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    unsafe{
-            std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
-            std::env::set_var("no_proxy", "127.0.0.1,localhost");
+    unsafe {
+        std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+        std::env::set_var("no_proxy", "127.0.0.1,localhost");
+
+        #[cfg(target_os = "linux")]
+        {
+            // WebKitGTK 2.42+ renders blank windows when EGL/DRI2 or DMABUF fails (e.g. WSLg without /dev/dri).
+            if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+                std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+            }
+            if std::env::var_os("WSL_DISTRO_NAME").is_some()
+                || std::env::var_os("WSL_INTEROP").is_some()
+            {
+                if std::env::var_os("GDK_BACKEND").is_none() {
+                    std::env::set_var("GDK_BACKEND", "x11");
+                }
+                if std::env::var_os("LIBGL_ALWAYS_SOFTWARE").is_none() {
+                    std::env::set_var("LIBGL_ALWAYS_SOFTWARE", "1");
+                }
+                if std::env::var_os("WEBKIT_DISABLE_COMPOSITING_MODE").is_none() {
+                    std::env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
+                }
+            }
+        }
     }
 
     let app = tauri::Builder::default()

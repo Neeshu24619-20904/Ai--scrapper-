@@ -45,7 +45,7 @@ export default function CountdownWidgetPage() {
       <div className="min-h-screen flex items-center justify-center p-1 select-none">
         <div
           data-tauri-drag-region
-          className="flex flex-row items-center gap-2.5 whitespace-nowrap rounded-full bg-zinc-950/90 border border-white/15 px-4 py-2 text-xs text-zinc-400 shadow-xl cursor-grab"
+          className="flex flex-row items-center gap-2.5 whitespace-nowrap rounded-full bg-zinc-950/90 border border-white/15 px-4 py-2 text-xs text-zinc-400  cursor-grab"
         >
           <span className="h-2 w-2 rounded-full bg-orange-400/60" />
           <span>No upcoming deadlines</span>
@@ -65,7 +65,7 @@ export default function CountdownWidgetPage() {
     <div className="min-h-screen flex items-center justify-center p-1 select-none">
       <div
         data-tauri-drag-region
-        className={`flex flex-row items-center gap-2.5 whitespace-nowrap rounded-full bg-zinc-950/90 border px-3.5 py-2 backdrop-blur-2xl shadow-xl cursor-grab active:cursor-grabbing ${
+        className={`flex flex-row items-center gap-2.5 whitespace-nowrap rounded-full bg-zinc-950/90 border px-3.5 py-2 backdrop-blur-2xl  cursor-grab active:cursor-grabbing ${
           isUrgent ? "border-rose-500/50 text-rose-100" : "border-white/15 text-zinc-100"
         }`}
       >

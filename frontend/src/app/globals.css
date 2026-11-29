@@ -47,7 +47,7 @@ pre,
   height: 5px;
 }
 ::-webkit-scrollbar-track {
-  background: transparent;
+  background: transparent !important;
 }
 ::-webkit-scrollbar-thumb {
   background: rgba(249, 115, 22, 0.28);
