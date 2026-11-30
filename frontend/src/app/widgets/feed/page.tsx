@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { HudToastStack } from "@/components/HudToastStack";
 import { useCareerRadar } from "@/hooks/useCareerRadar";
+import { useWidgetAutoSize } from "@/hooks/useWidgetAutoSize";
 import { MatchItem, triggerIngest } from "@/lib/api";
 import { formatDeadline } from "@/lib/format";
 import {
@@ -40,6 +41,7 @@ export default function FeedWidgetPage() {
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  const widgetRef = useWidgetAutoSize<HTMLDivElement>();
 
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 30_000);
@@ -75,9 +77,11 @@ export default function FeedWidgetPage() {
   };
 
   return (
-    <div className="min-h-screen w-full flex items-start justify-center p-2 select-none">
-      <div className="w-full max-w-[380px] rounded-2xl border border-white/15 bg-zinc-950/92 backdrop-blur-2xl shadow-2xl text-zinc-100 overflow-hidden">
-        {/* Clean Single-Row Draggable Header */}
+    <div
+      ref={widgetRef}
+      className="relative self-start w-[380px] rounded-2xl border border-white/15 bg-zinc-950/95 text-zinc-100 overflow-hidden select-none"
+    >
+      {/* Clean Single-Row Draggable Header */}
         <div
           data-tauri-drag-region
           className="flex items-center justify-between px-4 py-3 border-b border-white/10 bg-white/[0.02] cursor-grab active:cursor-grabbing"
@@ -322,8 +326,6 @@ export default function FeedWidgetPage() {
             </AnimatePresence>
           )}
         </div>
-      </div>
-
       <HudToastStack toasts={toasts} onDismiss={dismissToast} compact />
     </div>
   );

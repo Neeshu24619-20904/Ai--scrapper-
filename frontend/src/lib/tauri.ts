@@ -67,3 +67,15 @@ export async function openExternalUrl(url: string): Promise<void> {
   }
   window.open(url, "_blank", "noopener,noreferrer");
 }
+
+export async function resizeCurrentWidgetWindow(
+  width: number,
+  height: number
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke("resize_widget_window", { width, height });
+  } catch {
+    // Ignore transient resize errors while window initializes or closes
+  }
+}

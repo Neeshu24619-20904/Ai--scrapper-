@@ -47,6 +47,9 @@ fi
 
 echo "[3/3] Launching Tauri v2 + Next.js..."
 [[ -f "$HOME/.cargo/env" ]] && source "$HOME/.cargo/env"
+export WEBKIT_DISABLE_DMABUF_RENDERER=1
+export WEBKIT_DISABLE_COMPOSITING_MODE=1
+export LIBGL_ALWAYS_SOFTWARE=1
 export NO_PROXY="127.0.0.1,localhost"
 export no_proxy="127.0.0.1,localhost"
 
@@ -54,5 +57,5 @@ cd "$ROOT_DIR/frontend"
 if [[ "${1:-}" == "--web" ]]; then
   npm run dev
 else
-  npx tauri dev
+  npm run tauri dev
 fi

@@ -3,12 +3,14 @@
 import { useEffect, useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useCareerRadar } from "@/hooks/useCareerRadar";
+import { useWidgetAutoSize } from "@/hooks/useWidgetAutoSize";
 import { openExternalUrl } from "@/lib/tauri";
 
 export default function CountdownWidgetPage() {
   const { matches, pinnedMatchId } = useCareerRadar(false);
   const [now, setNow] = useState(() => Date.now());
   const [cycleOffset, setCycleOffset] = useState(0);
+  const widgetRef = useWidgetAutoSize<HTMLDivElement>();
 
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -42,14 +44,13 @@ export default function CountdownWidgetPage() {
 
   if (!activeEvent) {
     return (
-      <div className="min-h-screen flex items-center justify-center p-1 select-none">
-        <div
-          data-tauri-drag-region
-          className="flex flex-row items-center gap-2.5 whitespace-nowrap rounded-full bg-zinc-950/90 border border-white/15 px-4 py-2 text-xs text-zinc-400  cursor-grab"
-        >
-          <span className="h-2 w-2 rounded-full bg-orange-400/60" />
-          <span>No upcoming deadlines</span>
-        </div>
+      <div
+        ref={widgetRef}
+        data-tauri-drag-region
+        className="self-start inline-flex w-fit flex-row items-center gap-2.5 whitespace-nowrap rounded-full bg-zinc-950/95 border border-white/15 px-4 py-2 text-xs text-zinc-400 cursor-grab select-none"
+      >
+        <span className="h-2 w-2 rounded-full bg-orange-400/60" />
+        <span>No upcoming deadlines</span>
       </div>
     );
   }
@@ -62,13 +63,13 @@ export default function CountdownWidgetPage() {
   const isUrgent = diffSec < 7200;
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-1 select-none">
-      <div
-        data-tauri-drag-region
-        className={`flex flex-row items-center gap-2.5 whitespace-nowrap rounded-full bg-zinc-950/90 border px-3.5 py-2 backdrop-blur-2xl  cursor-grab active:cursor-grabbing ${
-          isUrgent ? "border-rose-500/50 text-rose-100" : "border-white/15 text-zinc-100"
-        }`}
-      >
+    <div
+      ref={widgetRef}
+      data-tauri-drag-region
+      className={`self-start inline-flex w-fit flex-row items-center gap-2.5 whitespace-nowrap rounded-full bg-zinc-950/95 border px-3.5 py-2 cursor-grab active:cursor-grabbing select-none ${
+        isUrgent ? "border-rose-500/50 text-rose-100" : "border-white/15 text-zinc-100"
+      }`}
+    >
         <span
           className={`h-2 w-2 shrink-0 rounded-full animate-pulse pointer-events-none ${
             isUrgent ? "bg-rose-400" : "bg-orange-400"
@@ -118,7 +119,6 @@ export default function CountdownWidgetPage() {
             Go ↗
           </button>
         </div>
-      </div>
     </div>
   );
 }

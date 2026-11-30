@@ -5,6 +5,7 @@
   --cr-surface: #0d0d12;
   --cr-orange: #f97316;
   --cr-amber: #fb923c;
+  background: transparent;
 }
 
 html,
@@ -47,7 +48,7 @@ pre,
   height: 5px;
 }
 ::-webkit-scrollbar-track {
-  background: transparent !important;
+  background: transparent;
 }
 ::-webkit-scrollbar-thumb {
   background: rgba(249, 115, 22, 0.28);
