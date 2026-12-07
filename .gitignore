@@ -21,6 +21,8 @@ frontend/src-tauri/gen/
 .env
 .env.*
 !.env.example
+.jwt_secret
+backend/.jwt_secret
 
 # OS & Editor Artifacts
 .DS_Store

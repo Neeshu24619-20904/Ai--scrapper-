@@ -9,7 +9,7 @@ async def main() -> None:
     async with httpx.AsyncClient(transport=transport) as client:
         cf_results, unstop_results = await asyncio.gather(
             fetch_upcoming_codeforces(client),
-            fetch_unstop_hackathons(limit=5),
+            fetch_unstop_hackathons(client, limit=5),
         )
 
     print(f"Codeforces upcoming contests: {len(cf_results)}")
