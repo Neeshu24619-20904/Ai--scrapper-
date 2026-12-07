@@ -8,6 +8,7 @@ import {
   Command,
   ExternalLink,
   Layers,
+  LogOut,
   Minus,
   Pin,
   Plus,
@@ -21,7 +22,17 @@ import { CommandPalette, type PaletteCommand } from "@/components/CommandPalette
 import { HudToastStack } from "@/components/HudToastStack";
 import { RadarLogo } from "@/components/RadarBrand";
 import { useCareerRadar } from "@/hooks/useCareerRadar";
-import { fetchProfile, saveProfile, triggerIngest } from "@/lib/api";
+import {
+  fetchCurrentUser,
+  fetchProfile,
+  loginUser,
+  registerUser,
+  saveProfile,
+  setAuthToken,
+  triggerIngest,
+  UserInfo,
+} from "@/lib/api";
+
 import { formatCategoryLabel, formatDeadline } from "@/lib/format";
 import {
   minimizeControlPlaneWindow,
@@ -55,6 +66,7 @@ export default function ControlPlanePage() {
     matches,
     loading,
     connected,
+    isAuthenticated,
     pinnedMatchId,
     toasts,
     refresh,
@@ -62,6 +74,17 @@ export default function ControlPlanePage() {
     togglePinMatch,
     dismissToast,
   } = useCareerRadar(true);
+
+  // Auth & session state
+  const [user, setUser] = useState<UserInfo | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [authMode, setAuthMode] = useState<"login" | "register">("register");
+  const [email, setEmail] = useState("");
+  const [fullName, setFullName] = useState("");
+  const [password, setPassword] = useState("");
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authStatus, setAuthStatus] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
 
   const [targetRole, setTargetRole] = useState(
     "Cloud, AI Infrastructure & DevOps Engineer"
@@ -84,7 +107,7 @@ export default function ControlPlanePage() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [focusedMatchId, setFocusedMatchId] = useState<number | null>(null);
 
-  const cardRefs = useRef<Map<number, HTMLElement>>(new Map());
+  const cardRefs = useRef(new Map<number, HTMLElement>());
 
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 30_000);
@@ -92,6 +115,13 @@ export default function ControlPlanePage() {
   }, []);
 
   useEffect(() => {
+    fetchCurrentUser()
+      .then((u) => setUser(u))
+      .finally(() => setAuthChecked(true));
+  }, [isAuthenticated]);
+
+  useEffect(() => {
+    if (!user) return;
     fetchProfile()
       .then((data) => {
         if (data.configured) {
@@ -101,8 +131,8 @@ export default function ControlPlanePage() {
             setMinThreshold(data.min_threshold);
         }
       })
-      .catch(() => { });
-  }, []);
+      .catch(() => {});
+  }, [user]);
 
   const kpis = useMemo(() => {
     const active = matches.filter(
@@ -167,6 +197,61 @@ export default function ControlPlanePage() {
     });
   }, []);
 
+  const handleAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthLoading(true);
+    setAuthError(null);
+    setAuthStatus(null);
+
+    try {
+      if (authMode === "login") {
+        setAuthStatus("Signing in...");
+        const res = await loginUser(email, password);
+        setUser(res.user);
+        await refresh();
+      } else {
+        setAuthStatus("Creating account & encoding 384-dim career vector...");
+        const res = await registerUser({
+          email,
+          full_name: fullName,
+          password,
+          target_role: targetRole,
+          resume_summary: resumeSummary,
+        });
+        setUser(res.user);
+        setAuthStatus("Running initial scrape (Codeforces, Unstop, Devpost)...");
+        try {
+          const ingestRes = await triggerIngest();
+          if (ingestRes.scraped === 0 && ingestRes.matched_and_streamed === 0) {
+            setBanner({
+              type: "error",
+              text: "Initial scrape returned 0 opportunities. You can retry with Scrape Now.",
+            });
+          } else {
+            setBanner({
+              type: "success",
+              text: `Initial scrape: ${ingestRes.scraped} events • ${ingestRes.matched_and_streamed} matches.`,
+            });
+          }
+        } catch (ingestErr) {
+          setBanner({
+            type: "error",
+            text:
+              ingestErr instanceof Error
+                ? ingestErr.message
+                : "Initial scrape failed. Check backend logs.",
+          });
+        }
+        await refresh();
+      }
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : "Authentication failed");
+    } finally {
+      setAuthLoading(false);
+      setAuthStatus(null);
+    }
+  };
+
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingProfile(true);
@@ -197,15 +282,24 @@ export default function ControlPlanePage() {
     setBanner(null);
     try {
       const res = await triggerIngest();
-      setBanner({
-        type: "success",
-        text: `Scraped ${res.scraped} events • ${res.matched_and_streamed} new matches streamed.`,
-      });
+      if (res.scraped === 0 && res.matched_and_streamed === 0) {
+        setBanner({
+          type: "error",
+          text: "Scrape completed with 0 events and 0 new matches.",
+        });
+      } else {
+        setBanner({
+          type: "success",
+          text: `Scraped ${res.scraped} events • ${res.matched_and_streamed} new matches streamed.`,
+        });
+      }
       await refresh();
-    } catch {
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Scrape failed. Check backend logs.";
       setBanner({
         type: "error",
-        text: "Scrape failed. Check backend logs.",
+        text: message,
       });
     } finally {
       setIngesting(false);
@@ -250,6 +344,7 @@ export default function ControlPlanePage() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (!user) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((prev) => !prev);
@@ -322,7 +417,7 @@ export default function ControlPlanePage() {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [paletteOpen, filteredMatches, focusedMatchId, setStatus]);
+  }, [user, paletteOpen, filteredMatches, focusedMatchId, setStatus]);
 
   const paletteCommands: PaletteCommand[] = useMemo(
     () => [
@@ -369,6 +464,159 @@ export default function ControlPlanePage() {
     [handleScrapeNow]
   );
 
+  if (!authChecked) {
+    return <div className="bg-[#09090b] min-h-screen" />;
+  }
+
+  if (!user) {
+    return (
+      <div className="bg-[#09090b] min-h-screen text-zinc-100 flex items-center justify-center p-6">
+        <div className="w-full max-w-md rounded-2xl border border-white/10 bg-zinc-900/70 p-7 space-y-6">
+          <div className="flex items-center gap-3">
+            <div className="h-10 w-10 rounded-xl bg-orange-500/15 border border-orange-500/30 flex items-center justify-center text-orange-400">
+              <RadarLogo size={20} />
+            </div>
+            <div>
+              <h1 className="text-lg font-semibold tracking-tight text-white">
+                ai-scrapper
+              </h1>
+              <p className="text-xs text-zinc-400">
+                {authMode === "login"
+                  ? "Sign in to sync your vector stream and HUD widgets."
+                  : "Create an account to initialize your 384-dim career vector."}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-zinc-950 border border-white/10">
+            <button
+              type="button"
+              onClick={() => setAuthMode("login")}
+              className={`py-1.5 text-xs font-semibold rounded-lg transition cursor-pointer ${
+                authMode === "login"
+                  ? "bg-orange-500 text-black"
+                  : "text-zinc-400 hover:text-zinc-200"
+              }`}
+            >
+              Sign In
+            </button>
+            <button
+              type="button"
+              onClick={() => setAuthMode("register")}
+              className={`py-1.5 text-xs font-semibold rounded-lg transition cursor-pointer ${
+                authMode === "register"
+                  ? "bg-orange-500 text-black"
+                  : "text-zinc-400 hover:text-zinc-200"
+              }`}
+            >
+              Create Account
+            </button>
+          </div>
+
+          <form onSubmit={handleAuthSubmit} className="space-y-4">
+            {authMode === "register" && (
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-zinc-300">
+                  Full Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="Neeshant Ahire"
+                  className="w-full px-3.5 py-2.5 text-sm rounded-xl bg-zinc-950 border border-white/10 text-zinc-100 focus:outline-none focus:border-orange-500 transition"
+                />
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-zinc-300">
+                Email
+              </label>
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@example.com"
+                className="w-full px-3.5 py-2.5 text-sm rounded-xl bg-zinc-950 border border-white/10 text-zinc-100 focus:outline-none focus:border-orange-500 transition"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-zinc-300">
+                Password
+              </label>
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Minimum 6 characters"
+                className="w-full px-3.5 py-2.5 text-sm rounded-xl bg-zinc-950 border border-white/10 text-zinc-100 focus:outline-none focus:border-orange-500 transition"
+              />
+            </div>
+
+            {authMode === "register" && (
+              <>
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-zinc-300">
+                    Target Role
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={targetRole}
+                    onChange={(e) => setTargetRole(e.target.value)}
+                    className="w-full px-3.5 py-2.5 text-sm rounded-xl bg-zinc-950 border border-white/10 text-zinc-100 focus:outline-none focus:border-orange-500 transition"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-zinc-300">
+                    Skills & Stack
+                  </label>
+                  <textarea
+                    rows={3}
+                    required
+                    value={resumeSummary}
+                    onChange={(e) => setResumeSummary(e.target.value)}
+                    className="w-full px-3.5 py-2.5 text-sm rounded-xl bg-zinc-950 border border-white/10 text-zinc-100 leading-relaxed focus:outline-none focus:border-orange-500 transition"
+                  />
+                </div>
+              </>
+            )}
+
+            {authError && (
+              <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200">
+                {authError}
+              </div>
+            )}
+
+            {authStatus && (
+              <div className="p-3 rounded-xl bg-orange-500/10 border border-orange-500/30 text-xs text-orange-200">
+                {authStatus}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={authLoading}
+              className="w-full py-2.5 rounded-xl text-sm font-semibold bg-orange-500 hover:bg-orange-400 text-black transition disabled:opacity-50 cursor-pointer"
+            >
+              {authLoading
+                ? "Please Wait..."
+                : authMode === "login"
+                ? "Sign In"
+                : "Create Account & Scrape"}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="bg-[#09090b] min-h-screen text-zinc-100">
       {/* Top Header Bar */}
@@ -385,16 +633,17 @@ export default function ControlPlanePage() {
                 </h1>
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-0.5 text-[11px] text-zinc-300">
                   <span
-                    className={`h-1.5 w-1.5 rounded-full ${connected
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      connected
                         ? "bg-orange-400 shadow-[0_0_8px_#fb923c]"
                         : "bg-zinc-500"
-                      }`}
+                    }`}
                   />
                   {connected ? "SSE Live" : "Connecting"}
                 </span>
               </div>
               <p className="text-xs text-zinc-400">
-                Vector Opportunity Control Plane
+                Vector Opportunity Control Plane • {user.full_name}
               </p>
             </div>
           </div>
@@ -433,6 +682,18 @@ export default function ControlPlanePage() {
                 className={`h-3.5 w-3.5 ${ingesting ? "animate-spin" : ""}`}
               />
               {ingesting ? "Running..." : "Run Scraper"}
+            </button>
+
+            <button
+              onClick={() => {
+                setAuthToken(null);
+                setUser(null);
+              }}
+              title="Sign Out"
+              aria-label="Sign Out"
+              className="p-2 rounded-xl bg-zinc-900 hover:bg-rose-500/15 border border-white/10 text-zinc-400 hover:text-rose-300 transition cursor-pointer"
+            >
+              <LogOut className="h-4 w-4" />
             </button>
 
             <button
@@ -524,10 +785,11 @@ export default function ControlPlanePage() {
                         type="button"
                         key={skill}
                         onClick={() => toggleSkillChip(skill)}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border transition cursor-pointer ${active
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border transition cursor-pointer ${
+                          active
                             ? "bg-orange-500/20 text-orange-200 border-orange-500/40"
                             : "bg-zinc-950 text-zinc-400 border-white/10 hover:border-white/25 hover:text-zinc-200"
-                          }`}
+                        }`}
                       >
                         {active ? (
                           <Check className="h-3 w-3 text-orange-400" />
@@ -607,10 +869,11 @@ export default function ControlPlanePage() {
 
               {banner && (
                 <div
-                  className={`p-3 rounded-xl text-xs border ${banner.type === "error"
+                  className={`p-3 rounded-xl text-xs border ${
+                    banner.type === "error"
                       ? "bg-rose-500/10 border-rose-500/30 text-rose-200"
                       : "bg-orange-500/10 border-orange-500/30 text-orange-200"
-                    }`}
+                  }`}
                 >
                   {banner.text}
                 </div>
@@ -641,15 +904,17 @@ export default function ControlPlanePage() {
                   <button
                     key={tab.id}
                     onClick={() => setActiveTab(tab.id)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${activeTab === tab.id
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+                      activeTab === tab.id
                         ? "bg-orange-500 text-black font-semibold"
                         : "text-zinc-400 hover:text-zinc-200"
-                      }`}
+                    }`}
                   >
                     {tab.label}{" "}
                     <span
-                      className={`ml-1 font-mono text-[11px] ${activeTab === tab.id ? "text-black/75" : "text-zinc-500"
-                        }`}
+                      className={`ml-1 font-mono text-[11px] ${
+                        activeTab === tab.id ? "text-black/75" : "text-zinc-500"
+                      }`}
                     >
                       {tab.count}
                     </span>
@@ -700,10 +965,11 @@ export default function ControlPlanePage() {
                           else cardRefs.current.delete(item.match_id);
                         }}
                         onClick={() => setFocusedMatchId(item.match_id)}
-                        className={`p-5 rounded-2xl bg-zinc-900/70 border space-y-3 transition ${isFocused
+                        className={`p-5 rounded-2xl bg-zinc-900/70 border space-y-3 transition ${
+                          isFocused
                             ? "border-orange-500/70 ring-1 ring-orange-500/40"
                             : "border-white/10 hover:border-white/20"
-                          }`}
+                        }`}
                       >
                         {/* Meta Row */}
                         <div className="flex items-start justify-between gap-4">
@@ -729,10 +995,11 @@ export default function ControlPlanePage() {
 
                           <div className="shrink-0 text-right space-y-1.5">
                             <span
-                              className={`inline-block text-xs font-mono font-semibold px-2.5 py-1 rounded-full border ${qualifies
+                              className={`inline-block text-xs font-mono font-semibold px-2.5 py-1 rounded-full border ${
+                                qualifies
                                   ? "bg-orange-500/15 text-orange-300 border-orange-500/30"
                                   : "bg-zinc-800 text-zinc-400 border-white/10"
-                                }`}
+                              }`}
                             >
                               {matchPct}% Match
                             </span>
@@ -741,8 +1008,9 @@ export default function ControlPlanePage() {
                                 style={{
                                   width: `${Math.max(6, Math.min(100, matchPct))}%`,
                                 }}
-                                className={`h-full rounded-full ${qualifies ? "bg-orange-500" : "bg-zinc-500"
-                                  }`}
+                                className={`h-full rounded-full ${
+                                  qualifies ? "bg-orange-500" : "bg-zinc-500"
+                                }`}
                               />
                             </div>
                           </div>
@@ -763,10 +1031,11 @@ export default function ControlPlanePage() {
                                 e.stopPropagation();
                                 togglePinMatch(item.match_id);
                               }}
-                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition cursor-pointer ${isPinned
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition cursor-pointer ${
+                                isPinned
                                   ? "bg-amber-500/20 text-amber-300 border-amber-400/40"
                                   : "bg-white/5 text-zinc-300 border-white/10 hover:bg-white/10"
-                                }`}
+                              }`}
                             >
                               <Pin className="h-3.5 w-3.5" />
                               {isPinned ? "Pinned" : "Pin"}
@@ -780,10 +1049,11 @@ export default function ControlPlanePage() {
                                   item.status === "saved" ? "unread" : "saved"
                                 );
                               }}
-                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition cursor-pointer ${item.status === "saved"
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition cursor-pointer ${
+                                item.status === "saved"
                                   ? "bg-orange-500/20 text-orange-300 border-orange-400/40"
                                   : "bg-white/5 text-zinc-300 border-white/10 hover:bg-white/10"
-                                }`}
+                              }`}
                             >
                               <Bookmark className="h-3.5 w-3.5" />
                               {item.status === "saved" ? "Saved" : "Save"}
@@ -799,10 +1069,11 @@ export default function ControlPlanePage() {
                                     : "completed"
                                 );
                               }}
-                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition cursor-pointer ${item.status === "completed"
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition cursor-pointer ${
+                                item.status === "completed"
                                   ? "bg-emerald-500/20 text-emerald-300 border-emerald-400/35"
                                   : "bg-white/5 text-zinc-300 border-white/10 hover:bg-white/10"
-                                }`}
+                              }`}
                             >
                               <Check className="h-3.5 w-3.5" />
                               {item.status === "completed"

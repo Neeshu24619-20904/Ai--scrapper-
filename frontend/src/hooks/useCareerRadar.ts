@@ -4,13 +4,17 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   API_BASE,
   fetchMatches,
+  getAuthToken,
   MatchItem,
   MatchStatus,
+  setAuthToken,
+  TOKEN_KEY,
   updateMatchStatus,
 } from "@/lib/api";
 
 const PIN_STORAGE_KEY = "career_radar_pinned_match_id";
 const PIN_EVENT_NAME = "career-radar-pin-sync";
+const AUTH_EVENT_NAME = "radar-auth-changed";
 
 export interface HudToastItem {
   id: string;
@@ -65,6 +69,7 @@ function statusVerb(status: MatchStatus): string {
 }
 
 export function useCareerRadar(includeDismissed = false) {
+  const [token, setToken] = useState<string | null>(null);
   const [matches, setMatches] = useState<MatchItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [connected, setConnected] = useState(false);
@@ -77,18 +82,26 @@ export function useCareerRadar(includeDismissed = false) {
     matchesRef.current = matches;
   }, [matches]);
 
-  const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
-    new Map()
-  );
+  const toastTimersRef = useRef<
+  Map<string, ReturnType<typeof setTimeout>> | null
+>(null);
+
+  const getTimersMap =useCallback( () => {
+    if (!toastTimersRef.current) {
+      toastTimersRef.current = new Map();
+    }
+    return toastTimersRef.current;
+  } , [] );
 
   const dismissToast = useCallback((id: string) => {
-    const existingTimer = toastTimersRef.current.get(id);
+    const map = getTimersMap();
+    const existingTimer = map.get(id);
     if (existingTimer) {
       clearTimeout(existingTimer);
-      toastTimersRef.current.delete(id);
+      map.delete(id);
     }
     setToasts((prev) => prev.filter((t) => t.id !== id));
-  }, []);
+  }, [getTimersMap]);
 
   const pushToast = useCallback(
     (toast: Omit<HudToastItem, "id" | "createdAt">) => {
@@ -100,22 +113,42 @@ export function useCareerRadar(includeDismissed = false) {
       };
       setToasts((prev) => [item, ...prev].slice(0, 4));
 
+      const map = getTimersMap();
       const timer = setTimeout(() => {
-        toastTimersRef.current.delete(id);
+        map.delete(id);
         setToasts((prev) => prev.filter((t) => t.id !== id));
       }, toast.durationMs);
-      toastTimersRef.current.set(id, timer);
+      map.set(id, timer);
 
       return id;
     },
-    []
+    [getTimersMap]
   );
 
   useEffect(() => {
-    const timersMap = toastTimersRef.current;
     return () => {
-      timersMap.forEach((timer) => clearTimeout(timer));
-      timersMap.clear();
+      const timersMap = toastTimersRef.current;
+      timersMap?.forEach((timer) => clearTimeout(timer));
+      timersMap?.clear();
+    };
+  }, []);
+
+  // Cross-window + same-tab auth token synchronization
+  useEffect(() => {
+    const syncToken = () => setToken(getAuthToken());
+    syncToken();
+
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === TOKEN_KEY) {
+        syncToken();
+      }
+    };
+
+    window.addEventListener("storage", onStorage);
+    window.addEventListener(AUTH_EVENT_NAME, syncToken);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener(AUTH_EVENT_NAME, syncToken);
     };
   }, []);
 
@@ -165,35 +198,44 @@ export function useCareerRadar(includeDismissed = false) {
   );
 
   const refresh = useCallback(async () => {
+    const activeToken = getAuthToken();
+    if (!activeToken) {
+      setMatches([]);
+      setConnected(false);
+      setLoading(false);
+      return;
+    }
+
     try {
       const data = await fetchMatches(includeDismissed);
       setMatches(data);
       setConnected(true);
       setLoading(false);
     } catch {
-      // Backend still warming up
+      setLoading(false);
     }
   }, [includeDismissed]);
 
   useEffect(() => {
-    let es: EventSource | null = null;
+    if (!token) {
+      return;
+    }
+
+    let abortController: AbortController | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let disposed = false;
 
-    const connectStream = () => {
-      if (disposed) return;
-      es?.close();
-      es = new EventSource(`${API_BASE}/stream`);
-
-      es.addEventListener("connected", () => {
+    const handleSseEvent = (eventName: string, rawData: string) => {
+      if (eventName === "connected") {
         if (disposed) return;
         setConnected(true);
         void refresh();
-      });
+        return;
+      }
 
-      es.addEventListener("new_opportunity", (event) => {
+      if (eventName === "new_opportunity") {
         try {
-          const incoming = JSON.parse(event.data);
+          const incoming = JSON.parse(rawData);
           const mapped: MatchItem = {
             match_id: incoming.match_id,
             title: incoming.title,
@@ -226,11 +268,12 @@ export function useCareerRadar(includeDismissed = false) {
         } catch (err) {
           console.error("Failed to parse SSE new_opportunity:", err);
         }
-      });
+        return;
+      }
 
-      es.addEventListener("match_updated", (event) => {
+      if (eventName === "match_updated") {
         try {
-          const { match_id, status } = JSON.parse(event.data) as {
+          const { match_id, status } = JSON.parse(rawData) as {
             match_id: number;
             status: MatchStatus;
           };
@@ -246,34 +289,95 @@ export function useCareerRadar(includeDismissed = false) {
         } catch (err) {
           console.error("Failed to parse SSE match_updated:", err);
         }
-      });
-
-      es.onerror = () => {
-        if (disposed) return;
-        setConnected(false);
-        es?.close();
-        reconnectTimer = setTimeout(connectStream, 2500);
-      };
+      }
     };
 
-    fetchMatches(includeDismissed)
-      .then((data) => {
-        if (disposed) return;
-        setMatches(data);
-        setConnected(true);
-        setLoading(false);
-      })
-      .catch(() => {
-        // Backend still warming up
-      });
-    connectStream();
+    const connectStream = async () => {
+      if (disposed) return;
+      abortController?.abort();
+      const controller = new AbortController();
+      abortController = controller;
+
+      try {
+        const res = await fetch(`${API_BASE}/stream`, {
+          method: "GET",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: "text/event-stream",
+          },
+          cache: "no-store",
+          signal: controller.signal,
+        });
+
+        if (res.status === 401) {
+          setConnected(false);
+          setAuthToken(null);
+          return;
+        }
+        if (!res.ok || !res.body) {
+          throw new Error(`Stream failed with status ${res.status}`);
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder("utf-8");
+        let buffer = "";
+
+        while (!disposed) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+
+          const frames = buffer.split(/\r?\n\r?\n/);
+          buffer = frames.pop() ?? "";
+
+          for (const frame of frames) {
+            if (!frame.trim()) continue;
+            let eventName = "message";
+            const dataLines: string[] = [];
+            for (const line of frame.split(/\r?\n/)) {
+              if (line.startsWith(":")) {
+                continue;
+              }
+              if (line.startsWith("event:")) {
+                eventName = line.slice(6).trim();
+              } else if (line.startsWith("data:")) {
+                dataLines.push(line.slice(5).trimStart());
+              }
+            }
+            if (dataLines.length > 0) {
+              handleSseEvent(eventName, dataLines.join("\n"));
+            }
+          }
+        }
+      } catch (err) {
+        if (disposed || (err instanceof DOMException && err.name === "AbortError")) {
+          return;
+        }
+      }
+
+      if (!disposed) {
+        setConnected(false);
+        if (getAuthToken()) {
+          reconnectTimer = setTimeout(() => {
+            void connectStream();
+          }, 2500);
+        }
+      }
+    };
+
+    const initialRefreshTimer = setTimeout(() => {
+      void refresh();
+    }, 0);
+    void connectStream();
 
     return () => {
       disposed = true;
+      clearTimeout(initialRefreshTimer);
       if (reconnectTimer) clearTimeout(reconnectTimer);
-      es?.close();
+      abortController?.abort();
+      setConnected(false);
     };
-  }, [includeDismissed, refresh, pushToast]);
+  }, [includeDismissed, refresh, pushToast, token]);
 
   const applyStatus = useCallback(
     async (matchId: number, status: MatchStatus, fallbackItem?: MatchItem) => {
@@ -340,9 +444,10 @@ export function useCareerRadar(includeDismissed = false) {
   );
 
   return {
-    matches,
-    loading,
-    connected,
+    matches: token ? matches : [],
+    loading: token ? loading : false,
+    connected: token ? connected : false,
+    isAuthenticated: Boolean(token),
     pinnedMatchId,
     toasts,
     lastSsePulseAt,

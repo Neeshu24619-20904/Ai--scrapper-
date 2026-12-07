@@ -34,6 +34,7 @@ export async function toggleWidgetWindow(
         return false;
       }
       await win.show();
+      await win.setFocus();
       return true;
     }
   }
