@@ -3,6 +3,7 @@ import logging
 from collections.abc import AsyncIterable
 from contextlib import asynccontextmanager
 from typing import Literal
+from sqlalchemy import func , or_ , select 
 
 import httpx
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -22,6 +23,14 @@ from app.models.tables import Opportunity, OpportunityMatch, UserAccount, UserPr
 from app.scrapers.codeforces import fetch_upcoming_codeforces
 from app.scrapers.devpost import fetch_devpost_hackathons
 from app.scrapers.unstop import fetch_unstop_hackathons
+from app.models.tables import (
+    MonitoredChannel,
+    Opportunity,
+    OpportunityMatch,
+    user_accounts,
+    UserProfile,
+)
+
 
 logger = logging.getLogger("uvicorn.error")
 subscribers: set[tuple[int, asyncio.Queue[dict]]] = set()
@@ -237,20 +246,30 @@ async def get_db() -> AsyncIterable[AsyncSession]:
 
 
 class RegisterRequest(BaseModel):
-    email: str
-    full_name: str
-    password: str = Field(min_length=6)
-    target_role: str = "Cloud, AI Infrastructure & DevOps Engineer"
-    resume_summary: str = (
-        "Python, FastAPI, Docker, Kubernetes, PostgreSQL, distributed systems, and competitive programming."
-    )
+    username: str = Field(min_length=3, max_length=80)
+    email: str = Field(min_length=5, max_length=255)
+    full_name: str = Field(min_length=1, max_length=160)
+    password: str = Field(min_length=6, max_length=128)
+    mobile_number: str | None = Field(default=None, max_length=32)
+    professional_email: str | None = Field(default=None, max_length=255)
+    goal_prompt: str | None = None
+    target_role: str = "Software & AI Infrastructure Engineer"
+    resume_summary: str = ""
 
 
 class LoginRequest(BaseModel):
-    email: str
-    password: str
+    username: str = Field(min_length=1, max_length=255)
+    password: str = Field(min_length=1, max_length=128)
 
-
+def serialize_user(account: UserAccount) -> dict:
+    return {
+        "id": account.id,
+        "username": account.username,
+        "email": account.email,
+        "full_name": account.full_name,
+        "mobile_number": account.mobile_number,
+        "goal_prompt": account.goal_prompt,
+    }
 class ProfileSetupRequest(BaseModel):
     target_role: str
     resume_summary: str
@@ -261,66 +280,114 @@ class MatchActionRequest(BaseModel):
     status: Literal["unread", "saved", "dismissed", "completed"]
 
 
+
+
+
 @app.post("/auth/register")
-async def register(body: RegisterRequest, db: AsyncSession = Depends(get_db)):
-    email = body.email.strip().lower()
-    existing = await db.scalar(select(UserAccount).where(UserAccount.email == email))
+async def register(payload: RegisterRequest, db: AsyncSession = Depends(get_db)):
+    clean_username = payload.username.strip().lower()
+    clean_email = payload.email.strip().lower()
+
+    existing = await db.scalar(
+        select(UserAccount).where(
+            or_(
+                func.lower(UserAccount.username) == clean_username,
+                func.lower(UserAccount.email) == clean_email,
+            )
+        )
+    )
     if existing:
-        raise HTTPException(status_code=400, detail="Email is already registered")
+        raise HTTPException(
+            status_code=409,
+            detail="Username or primary email is already registered.",
+        )
+
+    goal_text = (payload.goal_prompt or "").strip()
+    role_text = payload.target_role.strip() or "Software Engineer"
+    summary_text = payload.resume_summary.strip() or goal_text or role_text
+    embedding_input = f"Role: {role_text}\nGoal: {goal_text}\nSkills: {summary_text}"
+    vector = encode_text(embedding_input)
 
     account = UserAccount(
-        email=email,
-        full_name=body.full_name.strip(),
-        password_hash=hash_password(body.password),
+        username=clean_username,
+        email=clean_email,
+        full_name=payload.full_name.strip(),
+        password_hash=hash_password(payload.password),
+        mobile_number=(payload.mobile_number or "").strip() or None,
+        goal_prompt=goal_text or None,
+        profile_embedding=vector,
     )
     db.add(account)
     await db.flush()
 
-    [vec] = await embed_texts(
-        [f"Target Role: {body.target_role}. Skills & Experience: {body.resume_summary}"]
-    )
     profile = UserProfile(
         account_id=account.id,
-        target_role=body.target_role,
-        resume_summary=body.resume_summary,
-        profile_embedding=vec,
+        target_role=role_text,
+        resume_summary=summary_text,
+        profile_embedding=vector,
         min_threshold=0.25,
     )
     db.add(profile)
-    await db.commit()
 
-    token = create_access_token(account.id, account.email)
+    # Auto-register optional academic/company email into monitored_channels
+    prof_email = (payload.professional_email or "").strip().lower()
+    if prof_email and prof_email != clean_email:
+        db.add(
+            MonitoredChannel(
+                user_id=account.id,
+                channel_type="imap",
+                identifier=prof_email,
+                label="Professional / Academic Email",
+                allowlist_filter={"keywords": ["deadline", "assignment", "exam", "interview", "oa"]},
+                is_active=True,
+            )
+        )
+
+    await db.commit()
+    await db.refresh(account)
+
+    token = create_access_token(account)
     return {
         "access_token": token,
         "token_type": "bearer",
-        "user": {"id": account.id, "email": account.email, "full_name": account.full_name},
+        "user": serialize_user(account),
     }
 
 
 @app.post("/auth/login")
-async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
-    email = body.email.strip().lower()
-    account = await db.scalar(select(UserAccount).where(UserAccount.email == email))
-    if not account or not verify_password(body.password, account.password_hash):
+async def login(payload: LoginRequest, db: AsyncSession = Depends(get_db)):
+    identifier = payload.username.strip().lower()
+    account = await db.scalar(
+        select(UserAccount).where(
+            or_(
+                func.lower(UserAccount.username) == identifier,
+                func.lower(UserAccount.email) == identifier,
+            )
+        )
+    )
+    if not account or not verify_password(payload.password, account.password_hash):
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid email or password",
+            status_code=401,
+            detail="Invalid username or password.",
         )
 
-    token = create_access_token(account.id, account.email)
+    token = create_access_token(account)
     return {
         "access_token": token,
         "token_type": "bearer",
-        "user": {"id": account.id, "email": account.email, "full_name": account.full_name},
+        "user": serialize_user(account),
     }
 
+
+@app.get("/auth/me")
+async def auth_me(account: UserAccount = Depends(get_current_user)):
+    return serialize_user(account)
+
+    
 @app.get("/health")
 async def health():
     return {"status": "ok"}
 
-@app.get("/auth/me")
-async def get_me(user: UserAccount = Depends(get_current_user)):
-    return {"id": user.id, "email": user.email, "full_name": user.full_name}
 
 
 @app.get("/profile")

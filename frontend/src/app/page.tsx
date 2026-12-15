@@ -5,6 +5,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import {
   Bookmark,
   Check,
+  ChevronDown,
   Command,
   ExternalLink,
   Layers,
@@ -17,6 +18,8 @@ import {
   Search,
   Timer,
   Trash2,
+  UserCheck,
+  UserPlus,
 } from "lucide-react";
 import { CommandPalette, type PaletteCommand } from "@/components/CommandPalette";
 import { HudToastStack } from "@/components/HudToastStack";
@@ -25,11 +28,16 @@ import { useCareerRadar } from "@/hooks/useCareerRadar";
 import {
   fetchCurrentUser,
   fetchProfile,
+  getSavedSessions,
   loginUser,
   registerUser,
+  removeProfileSession,
+  SavedProfileSession,
   saveProfile,
-  setAuthToken,
+  switchProfileSession,
   triggerIngest,
+  upsertSavedSession,
+  getAuthToken,
   UserInfo,
 } from "@/lib/api";
 
@@ -75,12 +83,22 @@ export default function ControlPlanePage() {
     dismissToast,
   } = useCareerRadar(true);
 
-  // Auth & session state
+  // Auth & multi-profile session state
   const [user, setUser] = useState<UserInfo | null>(null);
+  const [savedSessions, setSavedSessions] = useState<SavedProfileSession[]>([]);
   const [authChecked, setAuthChecked] = useState(false);
+  const [addingAccount, setAddingAccount] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+
   const [authMode, setAuthMode] = useState<"login" | "register">("register");
+  const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
   const [fullName, setFullName] = useState("");
+  const [mobileNumber, setMobileNumber] = useState("");
+  const [professionalEmail, setProfessionalEmail] = useState("");
+  const [goalPrompt, setGoalPrompt] = useState(
+    "Become a strong software & AI infrastructure engineer; track GSoC, Codeforces contests, and academic deadlines."
+  );
   const [password, setPassword] = useState("");
   const [authLoading, setAuthLoading] = useState(false);
   const [authStatus, setAuthStatus] = useState<string | null>(null);
@@ -108,6 +126,7 @@ export default function ControlPlanePage() {
   const [focusedMatchId, setFocusedMatchId] = useState<number | null>(null);
 
   const cardRefs = useRef(new Map<number, HTMLElement>());
+  const profileMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 30_000);
@@ -115,8 +134,28 @@ export default function ControlPlanePage() {
   }, []);
 
   useEffect(() => {
+    const onClickOutside = (e: MouseEvent) => {
+      if (
+        profileMenuRef.current &&
+        !profileMenuRef.current.contains(e.target as Node)
+      ) {
+        setProfileMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onClickOutside);
+    return () => window.removeEventListener("mousedown", onClickOutside);
+  }, []);
+
+  useEffect(() => {
     fetchCurrentUser()
-      .then((u) => setUser(u))
+      .then((u) => {
+        setUser(u);
+        const token = getAuthToken();
+        if (u && token) {
+          upsertSavedSession({ token, user: u });
+        }
+        setSavedSessions(getSavedSessions());
+      })
       .finally(() => setAuthChecked(true));
   }, [isAuthenticated]);
 
@@ -206,42 +245,29 @@ export default function ControlPlanePage() {
     try {
       if (authMode === "login") {
         setAuthStatus("Signing in...");
-        const res = await loginUser(email, password);
+        const res = await loginUser(username, password);
         setUser(res.user);
+        setSavedSessions(getSavedSessions());
+        setAddingAccount(false);
         await refresh();
       } else {
         setAuthStatus("Creating account & encoding 384-dim career vector...");
         const res = await registerUser({
+          username,
           email,
           full_name: fullName,
           password,
+          mobile_number: mobileNumber || undefined,
+          professional_email: professionalEmail || undefined,
+          goal_prompt: goalPrompt || undefined,
           target_role: targetRole,
           resume_summary: resumeSummary,
         });
+        setAuthStatus("Running initial scrape...");
+        await triggerIngest().catch(() => {});
         setUser(res.user);
-        setAuthStatus("Running initial scrape (Codeforces, Unstop, Devpost)...");
-        try {
-          const ingestRes = await triggerIngest();
-          if (ingestRes.scraped === 0 && ingestRes.matched_and_streamed === 0) {
-            setBanner({
-              type: "error",
-              text: "Initial scrape returned 0 opportunities. You can retry with Scrape Now.",
-            });
-          } else {
-            setBanner({
-              type: "success",
-              text: `Initial scrape: ${ingestRes.scraped} events • ${ingestRes.matched_and_streamed} matches.`,
-            });
-          }
-        } catch (ingestErr) {
-          setBanner({
-            type: "error",
-            text:
-              ingestErr instanceof Error
-                ? ingestErr.message
-                : "Initial scrape failed. Check backend logs.",
-          });
-        }
+        setSavedSessions(getSavedSessions());
+        setAddingAccount(false);
         await refresh();
       }
     } catch (err) {
@@ -249,6 +275,29 @@ export default function ControlPlanePage() {
     } finally {
       setAuthLoading(false);
       setAuthStatus(null);
+    }
+  };
+
+  const handleSwitchProfile = async (targetUserId: number) => {
+    const switched = switchProfileSession(targetUserId);
+    if (!switched) return;
+    setUser(switched.user);
+    setSavedSessions(getSavedSessions());
+    setProfileMenuOpen(false);
+    setAddingAccount(false);
+    await refresh();
+  };
+
+  const handleSignOutCurrent = async () => {
+    if (!user) return;
+    const nextSession = removeProfileSession(user.id);
+    setSavedSessions(getSavedSessions());
+    setProfileMenuOpen(false);
+    if (nextSession) {
+      setUser(nextSession.user);
+      await refresh();
+    } else {
+      setUser(null);
     }
   };
 
@@ -282,24 +331,15 @@ export default function ControlPlanePage() {
     setBanner(null);
     try {
       const res = await triggerIngest();
-      if (res.scraped === 0 && res.matched_and_streamed === 0) {
-        setBanner({
-          type: "error",
-          text: "Scrape completed with 0 events and 0 new matches.",
-        });
-      } else {
-        setBanner({
-          type: "success",
-          text: `Scraped ${res.scraped} events • ${res.matched_and_streamed} new matches streamed.`,
-        });
-      }
+      setBanner({
+        type: "success",
+        text: `Scraped ${res.scraped} events • ${res.matched_and_streamed} new matches streamed.`,
+      });
       await refresh();
-    } catch (err) {
-      const message =
-        err instanceof Error ? err.message : "Scrape failed. Check backend logs.";
+    } catch {
       setBanner({
         type: "error",
-        text: message,
+        text: "Scrape failed. Check backend logs.",
       });
     } finally {
       setIngesting(false);
@@ -344,7 +384,7 @@ export default function ControlPlanePage() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!user) return;
+      if (!user || addingAccount) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((prev) => !prev);
@@ -417,7 +457,7 @@ export default function ControlPlanePage() {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [user, paletteOpen, filteredMatches, focusedMatchId, setStatus]);
+  }, [user, addingAccount, paletteOpen, filteredMatches, focusedMatchId, setStatus]);
 
   const paletteCommands: PaletteCommand[] = useMemo(
     () => [
@@ -468,24 +508,36 @@ export default function ControlPlanePage() {
     return <div className="bg-[#09090b] min-h-screen" />;
   }
 
-  if (!user) {
+  if (!user || addingAccount) {
     return (
       <div className="bg-[#09090b] min-h-screen text-zinc-100 flex items-center justify-center p-6">
-        <div className="w-full max-w-md rounded-2xl border border-white/10 bg-zinc-900/70 p-7 space-y-6">
-          <div className="flex items-center gap-3">
-            <div className="h-10 w-10 rounded-xl bg-orange-500/15 border border-orange-500/30 flex items-center justify-center text-orange-400">
-              <RadarLogo size={20} />
+        <div className="w-full max-w-lg rounded-2xl border border-white/10 bg-zinc-900/70 p-7 space-y-5">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="h-10 w-10 rounded-xl bg-orange-500/15 border border-orange-500/30 flex items-center justify-center text-orange-400">
+                <RadarLogo size={20} />
+              </div>
+              <div>
+                <h1 className="text-lg font-semibold tracking-tight text-white">
+                  Career Radar
+                </h1>
+                <p className="text-xs text-zinc-400">
+                  {authMode === "login"
+                    ? "Sign in with your username and password."
+                    : "Create your autonomous career workspace."}
+                </p>
+              </div>
             </div>
-            <div>
-              <h1 className="text-lg font-semibold tracking-tight text-white">
-                ai-scrapper
-              </h1>
-              <p className="text-xs text-zinc-400">
-                {authMode === "login"
-                  ? "Sign in to sync your vector stream and HUD widgets."
-                  : "Create an account to initialize your 384-dim career vector."}
-              </p>
-            </div>
+
+            {user && addingAccount && (
+              <button
+                type="button"
+                onClick={() => setAddingAccount(false)}
+                className="px-3 py-1.5 rounded-xl text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-white/10 cursor-pointer"
+              >
+                Back to @{user.username || user.full_name}
+              </button>
+            )}
           </div>
 
           <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-zinc-950 border border-white/10">
@@ -498,7 +550,7 @@ export default function ControlPlanePage() {
                   : "text-zinc-400 hover:text-zinc-200"
               }`}
             >
-              Sign In
+              Log In
             </button>
             <button
               type="button"
@@ -509,80 +561,114 @@ export default function ControlPlanePage() {
                   : "text-zinc-400 hover:text-zinc-200"
               }`}
             >
-              Create Account
+              Sign Up
             </button>
           </div>
 
-          <form onSubmit={handleAuthSubmit} className="space-y-4">
-            {authMode === "register" && (
-              <div className="space-y-1.5">
+          <form onSubmit={handleAuthSubmit} className="space-y-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="space-y-1">
                 <label className="block text-xs font-medium text-zinc-300">
-                  Full Name
+                  Username
                 </label>
                 <input
                   type="text"
                   required
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  placeholder="Neeshant Ahire"
-                  className="w-full px-3.5 py-2.5 text-sm rounded-xl bg-zinc-950 border border-white/10 text-zinc-100 focus:outline-none focus:border-orange-500 transition"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder="neeshant"
+                  className="w-full px-3.5 py-2 text-sm rounded-xl bg-zinc-950 border border-white/10 text-zinc-100 focus:outline-none focus:border-orange-500 transition"
                 />
               </div>
-            )}
 
-            <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-zinc-300">
-                Email
-              </label>
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@example.com"
-                className="w-full px-3.5 py-2.5 text-sm rounded-xl bg-zinc-950 border border-white/10 text-zinc-100 focus:outline-none focus:border-orange-500 transition"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-zinc-300">
-                Password
-              </label>
-              <input
-                type="password"
-                required
-                minLength={6}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Minimum 6 characters"
-                className="w-full px-3.5 py-2.5 text-sm rounded-xl bg-zinc-950 border border-white/10 text-zinc-100 focus:outline-none focus:border-orange-500 transition"
-              />
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-zinc-300">
+                  Password
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••"
+                  className="w-full px-3.5 py-2 text-sm rounded-xl bg-zinc-950 border border-white/10 text-zinc-100 focus:outline-none focus:border-orange-500 transition"
+                />
+              </div>
             </div>
 
             {authMode === "register" && (
               <>
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-medium text-zinc-300">
-                    Target Role
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={targetRole}
-                    onChange={(e) => setTargetRole(e.target.value)}
-                    className="w-full px-3.5 py-2.5 text-sm rounded-xl bg-zinc-950 border border-white/10 text-zinc-100 focus:outline-none focus:border-orange-500 transition"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium text-zinc-300">
+                      Full Name
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      placeholder="Neeshant Ahire"
+                      className="w-full px-3.5 py-2 text-sm rounded-xl bg-zinc-950 border border-white/10 text-zinc-100 focus:outline-none focus:border-orange-500 transition"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium text-zinc-300">
+                      Mobile Number
+                    </label>
+                    <input
+                      type="tel"
+                      value={mobileNumber}
+                      onChange={(e) => setMobileNumber(e.target.value)}
+                      placeholder="+91 9876543210"
+                      className="w-full px-3.5 py-2 text-sm rounded-xl bg-zinc-950 border border-white/10 text-zinc-100 focus:outline-none focus:border-orange-500 transition"
+                    />
+                  </div>
                 </div>
-                <div className="space-y-1.5">
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium text-zinc-300">
+                      Primary Email
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="you@gmail.com"
+                      className="w-full px-3.5 py-2 text-sm rounded-xl bg-zinc-950 border border-white/10 text-zinc-100 focus:outline-none focus:border-orange-500 transition"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium text-zinc-300">
+                      Professional / Academic Email{" "}
+                      <span className="text-zinc-500">(optional)</span>
+                    </label>
+                    <input
+                      type="email"
+                      value={professionalEmail}
+                      onChange={(e) => setProfessionalEmail(e.target.value)}
+                      placeholder="id@university.edu"
+                      className="w-full px-3.5 py-2 text-sm rounded-xl bg-zinc-950 border border-white/10 text-zinc-100 focus:outline-none focus:border-orange-500 transition"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1">
                   <label className="block text-xs font-medium text-zinc-300">
-                    Skills & Stack
+                    Goal & Scraping Directive Prompt
                   </label>
                   <textarea
                     rows={3}
                     required
-                    value={resumeSummary}
-                    onChange={(e) => setResumeSummary(e.target.value)}
-                    className="w-full px-3.5 py-2.5 text-sm rounded-xl bg-zinc-950 border border-white/10 text-zinc-100 leading-relaxed focus:outline-none focus:border-orange-500 transition"
+                    value={goalPrompt}
+                    onChange={(e) => setGoalPrompt(e.target.value)}
+                    placeholder="Describe your career goal, coding platforms (Codeforces, GSoC), and what deadlines to watch..."
+                    className="w-full px-3.5 py-2 text-sm rounded-xl bg-zinc-950 border border-white/10 text-zinc-100 leading-relaxed focus:outline-none focus:border-orange-500 transition"
                   />
                 </div>
               </>
@@ -608,8 +694,8 @@ export default function ControlPlanePage() {
               {authLoading
                 ? "Please Wait..."
                 : authMode === "login"
-                ? "Sign In"
-                : "Create Account & Scrape"}
+                ? "Log In"
+                : "Create Account & Initialize Feed"}
             </button>
           </form>
         </div>
@@ -629,7 +715,7 @@ export default function ControlPlanePage() {
             <div>
               <div className="flex items-center gap-2.5">
                 <h1 className="text-base font-semibold tracking-tight text-white">
-                  ai-scrapper
+                  Career Radar
                 </h1>
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-0.5 text-[11px] text-zinc-300">
                   <span
@@ -643,7 +729,7 @@ export default function ControlPlanePage() {
                 </span>
               </div>
               <p className="text-xs text-zinc-400">
-                Vector Opportunity Control Plane • {user.full_name}
+                Autonomous Career OS • @{user.username || user.full_name}
               </p>
             </div>
           </div>
@@ -684,17 +770,85 @@ export default function ControlPlanePage() {
               {ingesting ? "Running..." : "Run Scraper"}
             </button>
 
-            <button
-              onClick={() => {
-                setAuthToken(null);
-                setUser(null);
-              }}
-              title="Sign Out"
-              aria-label="Sign Out"
-              className="p-2 rounded-xl bg-zinc-900 hover:bg-rose-500/15 border border-white/10 text-zinc-400 hover:text-rose-300 transition cursor-pointer"
-            >
-              <LogOut className="h-4 w-4" />
-            </button>
+            {/* Multi-Profile Switcher Dropdown */}
+            <div className="relative" ref={profileMenuRef}>
+              <button
+                type="button"
+                onClick={() => setProfileMenuOpen((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-zinc-200 transition cursor-pointer"
+              >
+                <UserCheck className="h-3.5 w-3.5 text-orange-400" />
+                <span>@{user.username || user.email.split("@")[0]}</span>
+                <ChevronDown className="h-3.5 w-3.5 text-zinc-400" />
+              </button>
+
+              {profileMenuOpen && (
+                <div className="absolute right-0 mt-2 w-64 rounded-2xl bg-zinc-900 border border-white/10 shadow-2xl p-2 z-50 space-y-1">
+                  <div className="px-2.5 py-1.5 border-b border-white/10">
+                    <div className="text-xs font-semibold text-white">
+                      {user.full_name}
+                    </div>
+                    <div className="text-[11px] text-zinc-400 truncate">
+                      {user.email}
+                    </div>
+                  </div>
+
+                  {savedSessions.length > 1 && (
+                    <div className="py-1 space-y-1">
+                      <div className="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                        Switch Profile
+                      </div>
+                      {savedSessions.map((session) => {
+                        const isCurrent = session.user.id === user.id;
+                        return (
+                          <button
+                            key={session.user.id}
+                            type="button"
+                            onClick={() =>
+                              void handleSwitchProfile(session.user.id)
+                            }
+                            className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-xl text-xs transition cursor-pointer ${
+                              isCurrent
+                                ? "bg-orange-500/15 text-orange-300 font-medium"
+                                : "text-zinc-300 hover:bg-white/5"
+                            }`}
+                          >
+                            <span className="truncate">
+                              @{session.user.username || session.user.full_name}
+                            </span>
+                            {isCurrent && (
+                              <Check className="h-3.5 w-3.5 text-orange-400 shrink-0" />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      setAuthMode("login");
+                      setAddingAccount(true);
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-xs text-zinc-200 hover:bg-white/5 transition cursor-pointer"
+                  >
+                    <UserPlus className="h-3.5 w-3.5 text-orange-400" />
+                    Add / Switch Account
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleSignOutCurrent()}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-xs text-rose-300 hover:bg-rose-500/15 transition cursor-pointer"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    Sign Out
+                  </button>
+                </div>
+              )}
+            </div>
 
             <button
               onClick={() => void minimizeControlPlaneWindow()}
