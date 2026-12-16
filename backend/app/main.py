@@ -1,41 +1,59 @@
 import asyncio
-import logging
 from collections.abc import AsyncIterable
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+import hashlib
+import json
+import logging
+import os
 from typing import Literal
-from sqlalchemy import func , or_ , select 
 
-import httpx
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.sse import EventSourceResponse, ServerSentEvent
+import httpx
 from pydantic import BaseModel, Field
-from sqlalchemy import select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.advisory import generate_roi_advisory
 from app.ai.embeddings import embed_texts
-from app.auth import create_access_token, get_current_user, hash_password, verify_password
+from app.auth import (
+    create_access_token,
+    get_current_user,
+    hash_password,
+    verify_password,
+)
 from app.database import AsyncSessionLocal, init_db
-from app.models.tables import Opportunity, OpportunityMatch, UserAccount, UserProfile
-from app.scrapers.codeforces import fetch_upcoming_codeforces
-from app.scrapers.devpost import fetch_devpost_hackathons
-from app.scrapers.unstop import fetch_unstop_hackathons
 from app.models.tables import (
     MonitoredChannel,
     Opportunity,
     OpportunityMatch,
-    user_accounts,
+    UserAccount,
     UserProfile,
 )
-
+from app.scrapers.codeforces import fetch_upcoming_codeforces
+from app.scrapers.devpost import fetch_devpost_hackathons
+from app.scrapers.unstop import fetch_unstop_hackathons
+from app.services.email_watcher import (
+    DEFAULT_KEYWORDS,
+    encrypt_secret,
+    extract_structured_opportunity,
+    infer_imap_host,
+    persist_channel_item,
+    poll_all_email_channels,
+    sync_email_channel,
+)
 
 logger = logging.getLogger("uvicorn.error")
 subscribers: set[tuple[int, asyncio.Queue[dict]]] = set()
 scheduler = AsyncIOScheduler()
 _scrape_lock = asyncio.Lock()
+
+WHATSAPP_BRIDGE_URL = os.getenv("WHATSAPP_BRIDGE_URL", "http://127.0.0.1:8001")
+INTERNAL_BRIDGE_SECRET = os.getenv("INTERNAL_BRIDGE_SECRET", "career-radar-internal")
 
 
 async def broadcast_event(account_id: int, payload: dict) -> None:
@@ -97,7 +115,9 @@ async def score_and_push_opportunity(
     return True
 
 
-async def execute_ingestion(db: AsyncSession, target_profile: UserProfile | None = None) -> dict:
+async def execute_ingestion(
+    db: AsyncSession, target_profile: UserProfile | None = None
+) -> dict:
     profiles = (
         [target_profile]
         if target_profile
@@ -159,7 +179,9 @@ async def execute_ingestion(db: AsyncSession, target_profile: UserProfile | None
                 OpportunityMatch.user_id == profile.id
             )
             unmatched_opps = (
-                await db.scalars(select(Opportunity).where(Opportunity.id.not_in(matched_opp_ids)))
+                await db.scalars(
+                    select(Opportunity).where(Opportunity.id.not_in(matched_opp_ids))
+                )
             ).all()
             for opp in unmatched_opps:
                 if await score_and_push_opportunity(db, client, profile, opp):
@@ -190,7 +212,9 @@ async def lifespan(app: FastAPI):
             await init_db()
             async with AsyncSessionLocal() as session:
                 await session.execute(
-                    text("ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS account_id INTEGER UNIQUE;")
+                    text(
+                        "ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS account_id INTEGER UNIQUE;"
+                    )
                 )
                 await session.commit()
             break
@@ -208,8 +232,16 @@ async def lifespan(app: FastAPI):
         replace_existing=True,
         max_instances=1,
     )
+    scheduler.add_job(
+        poll_all_email_channels,
+        trigger="interval",
+        minutes=15,
+        id="poll_email_channels",
+        replace_existing=True,
+        max_instances=1,
+    )
     scheduler.start()
-    logger.info("APScheduler started (interval: every 4 hours).")
+    logger.info("APScheduler started (scrape: 4h, email channels: 15m).")
 
     startup_scrape_task: asyncio.Task | None = None
     async with AsyncSessionLocal() as session:
@@ -261,15 +293,7 @@ class LoginRequest(BaseModel):
     username: str = Field(min_length=1, max_length=255)
     password: str = Field(min_length=1, max_length=128)
 
-def serialize_user(account: UserAccount) -> dict:
-    return {
-        "id": account.id,
-        "username": account.username,
-        "email": account.email,
-        "full_name": account.full_name,
-        "mobile_number": account.mobile_number,
-        "goal_prompt": account.goal_prompt,
-    }
+
 class ProfileSetupRequest(BaseModel):
     target_role: str
     resume_summary: str
@@ -280,7 +304,40 @@ class MatchActionRequest(BaseModel):
     status: Literal["unread", "saved", "dismissed", "completed"]
 
 
+class EmailChannelCreateRequest(BaseModel):
+    email: str = Field(min_length=5, max_length=255)
+    password: str = Field(min_length=1, max_length=255)
+    label: str = Field(default="Academic / Work Inbox", max_length=100)
+    imap_host: str | None = None
+    imap_port: int = 993
+    keywords: list[str] | None = None
 
+
+class WhatsAppAllowlistRequest(BaseModel):
+    allowed_jids: list[str] = Field(default_factory=list)
+    keywords: list[str] | None = None
+    monitor_all_groups: bool = False
+
+
+class WhatsAppIncomingPayload(BaseModel):
+    message_id: str
+    chat_jid: str
+    is_group: bool = False
+    group_subject: str = ""
+    sender_name: str = "Unknown"
+    text: str
+    timestamp: int = 0
+
+
+def serialize_user(account: UserAccount) -> dict:
+    return {
+        "id": account.id,
+        "username": account.username,
+        "email": account.email,
+        "full_name": account.full_name,
+        "mobile_number": account.mobile_number,
+        "goal_prompt": account.goal_prompt,
+    }
 
 
 @app.post("/auth/register")
@@ -306,7 +363,7 @@ async def register(payload: RegisterRequest, db: AsyncSession = Depends(get_db))
     role_text = payload.target_role.strip() or "Software Engineer"
     summary_text = payload.resume_summary.strip() or goal_text or role_text
     embedding_input = f"Role: {role_text}\nGoal: {goal_text}\nSkills: {summary_text}"
-    vector = encode_text(embedding_input)
+    [vector] = await embed_texts([embedding_input])
 
     account = UserAccount(
         username=clean_username,
@@ -329,7 +386,6 @@ async def register(payload: RegisterRequest, db: AsyncSession = Depends(get_db))
     )
     db.add(profile)
 
-    # Auto-register optional academic/company email into monitored_channels
     prof_email = (payload.professional_email or "").strip().lower()
     if prof_email and prof_email != clean_email:
         db.add(
@@ -338,7 +394,9 @@ async def register(payload: RegisterRequest, db: AsyncSession = Depends(get_db))
                 channel_type="imap",
                 identifier=prof_email,
                 label="Professional / Academic Email",
-                allowlist_filter={"keywords": ["deadline", "assignment", "exam", "interview", "oa"]},
+                allowlist_filter={
+                    "keywords": ["deadline", "assignment", "exam", "interview", "oa"]
+                },
                 is_active=True,
             )
         )
@@ -383,11 +441,10 @@ async def login(payload: LoginRequest, db: AsyncSession = Depends(get_db)):
 async def auth_me(account: UserAccount = Depends(get_current_user)):
     return serialize_user(account)
 
-    
+
 @app.get("/health")
 async def health():
     return {"status": "ok"}
-
 
 
 @app.get("/profile")
@@ -395,7 +452,9 @@ async def get_profile(
     user: UserAccount = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    profile = await db.scalar(select(UserProfile).where(UserProfile.account_id == user.id))
+    profile = await db.scalar(
+        select(UserProfile).where(UserProfile.account_id == user.id)
+    )
     if not profile:
         return {"configured": False}
     return {
@@ -416,7 +475,9 @@ async def upsert_profile(
     [vec] = await embed_texts(
         [f"Target Role: {body.target_role}. Skills & Experience: {body.resume_summary}"]
     )
-    profile = await db.scalar(select(UserProfile).where(UserProfile.account_id == user.id))
+    profile = await db.scalar(
+        select(UserProfile).where(UserProfile.account_id == user.id)
+    )
     if profile:
         profile.target_role = body.target_role
         profile.resume_summary = body.resume_summary
@@ -450,7 +511,9 @@ async def upsert_profile(
         OpportunityMatch.user_id == profile.id
     )
     unmatched_opps = (
-        await db.scalars(select(Opportunity).where(Opportunity.id.not_in(matched_opp_ids)))
+        await db.scalars(
+            select(Opportunity).where(Opportunity.id.not_in(matched_opp_ids))
+        )
     ).all()
 
     newly_matched = 0
@@ -473,7 +536,9 @@ async def run_ingestion(
     user: UserAccount = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    profile = await db.scalar(select(UserProfile).where(UserProfile.account_id == user.id))
+    profile = await db.scalar(
+        select(UserProfile).where(UserProfile.account_id == user.id)
+    )
     return await execute_ingestion(db, target_profile=profile)
 
 
@@ -483,7 +548,9 @@ async def list_matches(
     user: UserAccount = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    profile = await db.scalar(select(UserProfile).where(UserProfile.account_id == user.id))
+    profile = await db.scalar(
+        select(UserProfile).where(UserProfile.account_id == user.id)
+    )
     if not profile:
         return []
 
@@ -523,7 +590,9 @@ async def update_match_status(
     user: UserAccount = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    profile = await db.scalar(select(UserProfile).where(UserProfile.account_id == user.id))
+    profile = await db.scalar(
+        select(UserProfile).where(UserProfile.account_id == user.id)
+    )
     match = await db.scalar(
         select(OpportunityMatch).where(
             OpportunityMatch.id == match_id,
@@ -547,6 +616,315 @@ async def update_match_status(
     return {"match_id": match.id, "status": match.status}
 
 
+# --- Multi-Email Channel Routes (Task 3) ---
+
+
+@app.get("/channels")
+async def list_channels(
+    account: UserAccount = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    rows = (
+        await db.scalars(
+            select(MonitoredChannel)
+            .where(MonitoredChannel.user_id == account.id)
+            .order_by(MonitoredChannel.created_at.desc())
+        )
+    ).all()
+    return [
+        {
+            "id": ch.id,
+            "channel_type": ch.channel_type,
+            "identifier": ch.identifier,
+            "label": ch.label,
+            "has_credentials": bool(ch.auth_credentials_enc),
+            "allowlist_filter": ch.allowlist_filter or {},
+            "is_active": ch.is_active,
+            "last_synced_at": ch.last_synced_at.isoformat()
+            if ch.last_synced_at
+            else None,
+        }
+        for ch in rows
+    ]
+
+
+@app.post("/channels/email")
+async def add_or_update_email_channel(
+    payload: EmailChannelCreateRequest,
+    account: UserAccount = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    clean_email = payload.email.strip().lower()
+    host = (payload.imap_host or "").strip() or infer_imap_host(clean_email)
+    enc_creds = encrypt_secret(
+        json.dumps(
+            {
+                "imap_host": host,
+                "imap_port": payload.imap_port,
+                "password": payload.password,
+            }
+        )
+    )
+    keywords = payload.keywords if payload.keywords else DEFAULT_KEYWORDS
+
+    existing = await db.scalar(
+        select(MonitoredChannel).where(
+            MonitoredChannel.user_id == account.id,
+            MonitoredChannel.channel_type == "imap",
+            MonitoredChannel.identifier == clean_email,
+        )
+    )
+    if existing:
+        existing.label = payload.label.strip() or existing.label
+        existing.auth_credentials_enc = enc_creds
+        existing.allowlist_filter = {"keywords": keywords}
+        existing.is_active = True
+        channel = existing
+    else:
+        channel = MonitoredChannel(
+            user_id=account.id,
+            channel_type="imap",
+            identifier=clean_email,
+            label=payload.label.strip() or "Email Inbox",
+            auth_credentials_enc=enc_creds,
+            allowlist_filter={"keywords": keywords},
+            is_active=True,
+        )
+        db.add(channel)
+
+    await db.commit()
+    await db.refresh(channel)
+
+    ingested = await sync_email_channel(db, channel, goal_prompt=account.goal_prompt)
+    return {
+        "id": channel.id,
+        "identifier": channel.identifier,
+        "imap_host": host,
+        "ingested_count": ingested,
+    }
+
+
+@app.post("/channels/{channel_id}/sync")
+async def trigger_channel_sync(
+    channel_id: int,
+    account: UserAccount = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    channel = await db.scalar(
+        select(MonitoredChannel).where(
+            MonitoredChannel.id == channel_id,
+            MonitoredChannel.user_id == account.id,
+        )
+    )
+    if not channel:
+        raise HTTPException(status_code=404, detail="Channel not found.")
+    if channel.channel_type != "imap":
+        raise HTTPException(
+            status_code=400, detail="Only IMAP channels support manual pull sync."
+        )
+
+    ingested = await sync_email_channel(db, channel, goal_prompt=account.goal_prompt)
+    return {"channel_id": channel.id, "ingested_count": ingested}
+
+
+@app.delete("/channels/{channel_id}")
+async def delete_channel(
+    channel_id: int,
+    account: UserAccount = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    channel = await db.scalar(
+        select(MonitoredChannel).where(
+            MonitoredChannel.id == channel_id,
+            MonitoredChannel.user_id == account.id,
+        )
+    )
+    if not channel:
+        raise HTTPException(status_code=404, detail="Channel not found.")
+    await db.delete(channel)
+    await db.commit()
+    return {"deleted": True, "id": channel_id}
+
+
+# --- WhatsApp Bridge Routes (Task 4) ---
+
+
+@app.get("/channels/whatsapp/qr")
+async def get_whatsapp_qr(_account: UserAccount = Depends(get_current_user)):
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            resp = await client.get(f"{WHATSAPP_BRIDGE_URL}/qr")
+            resp.raise_for_status()
+            return resp.json()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"WhatsApp bridge offline on {WHATSAPP_BRIDGE_URL}: {exc}",
+        )
+
+
+@app.get("/channels/whatsapp/groups")
+async def get_whatsapp_groups(_account: UserAccount = Depends(get_current_user)):
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(f"{WHATSAPP_BRIDGE_URL}/groups")
+            if resp.status_code != 200:
+                raise HTTPException(status_code=resp.status_code, detail=resp.text)
+            return resp.json()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503, detail=f"WhatsApp bridge unavailable: {exc}"
+        )
+
+
+@app.post("/channels/whatsapp/allowlist")
+async def configure_whatsapp_allowlist(
+    payload: WhatsAppAllowlistRequest,
+    account: UserAccount = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    keywords = payload.keywords if payload.keywords else DEFAULT_KEYWORDS
+    filter_cfg = {
+        "allowed_jids": payload.allowed_jids,
+        "keywords": keywords,
+        "monitor_all_groups": payload.monitor_all_groups,
+    }
+
+    existing = await db.scalar(
+        select(MonitoredChannel).where(
+            MonitoredChannel.user_id == account.id,
+            MonitoredChannel.channel_type == "whatsapp_web",
+        )
+    )
+    if existing:
+        existing.allowlist_filter = filter_cfg
+        existing.is_active = True
+        channel = existing
+    else:
+        channel = MonitoredChannel(
+            user_id=account.id,
+            channel_type="whatsapp_web",
+            identifier="whatsapp_primary",
+            label="WhatsApp Groups & Notices",
+            allowlist_filter=filter_cfg,
+            is_active=True,
+        )
+        db.add(channel)
+
+    await db.commit()
+    await db.refresh(channel)
+    return {"id": channel.id, "allowlist_filter": channel.allowlist_filter}
+
+
+@app.post("/internal/ingest/whatsapp")
+async def internal_ingest_whatsapp(
+    payload: WhatsAppIncomingPayload,
+    x_internal_secret: str = Header(default=""),
+    db: AsyncSession = Depends(get_db),
+):
+    if x_internal_secret != INTERNAL_BRIDGE_SECRET:
+        raise HTTPException(status_code=403, detail="Invalid internal bridge secret.")
+
+    wa_channels = (
+        await db.scalars(
+            select(MonitoredChannel).where(
+                MonitoredChannel.channel_type == "whatsapp_web",
+                MonitoredChannel.is_active.is_(True),
+            )
+        )
+    ).all()
+
+    matched_users = 0
+    for ch in wa_channels:
+        cfg = ch.allowlist_filter or {}
+        allowed_jids: list[str] = cfg.get("allowed_jids", [])
+        monitor_all = bool(cfg.get("monitor_all_groups", False))
+        keywords = [k.lower() for k in cfg.get("keywords", DEFAULT_KEYWORDS)]
+
+        if not monitor_all and payload.chat_jid not in allowed_jids:
+            continue
+
+        text_lower = f"{payload.group_subject}\n{payload.text}".lower()
+        if keywords and not any(kw in text_lower for kw in keywords):
+            continue
+
+        account = await db.scalar(
+            select(UserAccount).where(UserAccount.id == ch.user_id)
+        )
+        source_label = (
+            f"WhatsApp ({payload.group_subject})"
+            if payload.group_subject
+            else f"WhatsApp ({payload.sender_name})"
+        )
+        extracted = await extract_structured_opportunity(
+            source_label=source_label,
+            raw_title=payload.group_subject
+            or f"WhatsApp alert from {payload.sender_name}",
+            raw_content=payload.text,
+            goal_prompt=account.goal_prompt if account else None,
+        )
+        if not extracted.get("is_actionable", True):
+            continue
+
+        deadline_at: datetime | None = None
+        if extracted.get("deadline_iso"):
+            try:
+                deadline_at = datetime.fromisoformat(
+                    str(extracted["deadline_iso"]).replace("Z", "+00:00")
+                )
+            except ValueError:
+                deadline_at = None
+
+        ext_hash = hashlib.sha256(
+            f"{ch.user_id}:{payload.chat_jid}:{payload.message_id}".encode("utf-8")
+        ).hexdigest()[:32]
+
+        opp = await persist_channel_item(
+            db,
+            user_id=ch.user_id,
+            channel_id=ch.id,
+            source_tag="whatsapp",
+            external_id=f"wa_{ext_hash}",
+            title=str(extracted.get("title") or payload.text[:120]),
+            category=str(extracted.get("category") or "notice"),
+            raw_snippet=f"[{payload.group_subject or payload.sender_name}] {payload.text[:800]}",
+            url="https://web.whatsapp.com",
+            deadline_at=deadline_at,
+            importance_note=str(
+                extracted.get("importance_note")
+                or f"Important WhatsApp update from {payload.group_subject or payload.sender_name}"
+            ),
+            tags=["whatsapp", payload.group_subject or "dm"],
+        )
+        if opp:
+            ch.last_synced_at = datetime.now(timezone.utc)
+            matched_users += 1
+            await broadcast_event(
+                ch.user_id,
+                {
+                    "type": "new_opportunity",
+                    "match_id": opp.id,
+                    "title": opp.title,
+                    "source": opp.source,
+                    "category": opp.category,
+                    "url": opp.url,
+                    "starts_at": None,
+                    "deadline_at": opp.deadline_at.isoformat()
+                    if opp.deadline_at
+                    else None,
+                    "tags": opp.tags or [],
+                    "score": 0.85,
+                    "roi_advisory": extracted.get("importance_note"),
+                    "status": "unread",
+                },
+            )
+
+    await db.commit()
+    return {"processed": True, "matched_users": matched_users}
+
+
 @app.get("/stream", response_class=EventSourceResponse)
 async def stream_opportunities(
     request: Request,
@@ -562,7 +940,9 @@ async def stream_opportunities(
                 break
             try:
                 payload = await asyncio.wait_for(queue.get(), timeout=15.0)
-                yield ServerSentEvent(event=payload.get("type", "message"), data=payload)
+                yield ServerSentEvent(
+                    event=payload.get("type", "message"), data=payload
+                )
             except asyncio.TimeoutError:
                 yield ServerSentEvent(comment="keepalive")
     finally:

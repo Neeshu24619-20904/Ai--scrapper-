@@ -2,7 +2,7 @@ import os
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from app.models.tables import Base , user_accounts
+from app.models.tables import Base 
 
 DATABASE_URL = os.getenv(
     "DATABASE_URL",
